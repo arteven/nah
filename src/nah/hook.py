@@ -10,6 +10,7 @@ from nah.content import scan_content, format_content_message, is_credential_sear
 from nah.messages import enrich_decision
 
 _transcript_path: str = ""  # set per-invocation by main()
+_permission_mode: str = ""  # set per-invocation by main()
 _AUTO_STATE_DIR = os.path.join(os.path.expanduser("~"), ".config", "nah", "auto-state")
 _POST_TOOL_EVENTS = {
     "PostToolUse": ("post_tool", "executed"),
@@ -64,12 +65,18 @@ def _write_auto_state(transcript_path: str, deny_count: int, disabled: bool) -> 
         sys.stderr.write(f"nah: auto-state write: {exc}\n")
 
 
+def _is_accept_edits_mode() -> bool:
+    return _permission_mode == "acceptEdits"
+
+
 def _check_write_content(tool_name: str, tool_input: dict, content_field: str) -> dict:
     """Shared handler for Write/Edit: path check + boundary check + content inspection."""
     file_path = tool_input.get("file_path", "")
     path_check = paths.check_path(tool_name, file_path)
     if path_check:
         return path_check
+    if _is_accept_edits_mode():
+        return {"decision": taxonomy.ALLOW}
     boundary_check = paths.check_project_boundary(tool_name, file_path)
     if boundary_check:
         return boundary_check
@@ -246,6 +253,8 @@ def _handle_write_with_llm(tool_name: str, tool_input: dict, content_field: str)
     det_result = _check_write_content(tool_name, tool_input, content_field)
     if det_result.get("decision") == taxonomy.BLOCK:
         return det_result
+    if _is_accept_edits_mode():
+        return det_result
     return _llm_write_review_gate(tool_name, tool_input, det_result)
 
 
@@ -264,7 +273,11 @@ def handle_multiedit(tool_input: dict) -> dict:
     if path_check:
         if path_check.get("decision") == taxonomy.BLOCK:
             return path_check
+        if _is_accept_edits_mode():
+            return {"decision": taxonomy.ALLOW}
         return _llm_write_review_gate("MultiEdit", tool_input, path_check)
+    if _is_accept_edits_mode():
+        return {"decision": taxonomy.ALLOW}
     boundary_check = paths.check_project_boundary("MultiEdit", file_path)
     if boundary_check:
         return _llm_write_review_gate("MultiEdit", tool_input, boundary_check)
@@ -283,7 +296,11 @@ def handle_notebookedit(tool_input: dict) -> dict:
     if path_check:
         if path_check.get("decision") == taxonomy.BLOCK:
             return path_check
+        if _is_accept_edits_mode():
+            return {"decision": taxonomy.ALLOW}
         return _llm_write_review_gate("NotebookEdit", tool_input, path_check)
+    if _is_accept_edits_mode():
+        return {"decision": taxonomy.ALLOW}
     boundary_check = paths.check_project_boundary("NotebookEdit", file_path)
     if boundary_check:
         return _llm_write_review_gate("NotebookEdit", tool_input, boundary_check)
@@ -905,7 +922,7 @@ def main():
         import time
         t0 = time.monotonic()
 
-        global _transcript_path
+        global _transcript_path, _permission_mode
         data = json.loads(sys.stdin.read())
         hook_event_name = _hook_event_name(data)
         tool_name = data.get("tool_name", "")
@@ -913,6 +930,7 @@ def main():
         if not isinstance(tool_input, dict):
             tool_input = {}
         _transcript_path = data.get("transcript_path", "")
+        _permission_mode = data.get("permission_mode", "")
 
         agent = agents.detect_agent(data)
         try:
